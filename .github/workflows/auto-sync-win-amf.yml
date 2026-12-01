@@ -48,8 +48,10 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $false
-          if (-not [string]::IsNullOrWhiteSpace($INPUT_TAG)) {
-            $upstreamTag = $INPUT_TAG.Trim()
+          $inputTag = $env:INPUT_TAG
+          $forceRebuild = $env:FORCE_REBUILD
+          if (-not [string]::IsNullOrWhiteSpace($inputTag)) {
+            $upstreamTag = $inputTag.Trim()
           } else {
             $upstreamTag = (gh release view --repo FNOSP/AniBox --json tagName -q .tagName).Trim()
             if ($LASTEXITCODE -ne 0) { throw "调用 gh 查询 FNOSP/AniBox 最新 Release 失败" }
@@ -69,7 +71,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           if ($viewExit -eq 0) { $exists = $true }
 
-          $shouldBuild = ($FORCE_REBUILD -eq "true") -or (-not $exists)
+          $shouldBuild = ($forceRebuild -eq "true") -or (-not $exists)
           $shouldBuildStr = if ($shouldBuild) { "true" } else { "false" }
           "upstream_tag=$upstreamTag"   | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "release_tag=$releaseTag"     | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
@@ -88,6 +90,8 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $false
+          $upstreamTag = $env:UPSTREAM_TAG
+          if ([string]::IsNullOrWhiteSpace($upstreamTag)) { throw "UPSTREAM_TAG 为空" }
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
@@ -100,16 +104,16 @@ jobs:
 
           $headBefore = (git rev-parse HEAD).Trim()
           $ErrorActionPreference = "Continue"
-          & git merge-base --is-ancestor $UPSTREAM_TAG HEAD
+          & git merge-base --is-ancestor $upstreamTag HEAD
           $isAncestorExit = $LASTEXITCODE
           $global:LASTEXITCODE = 0
           $ErrorActionPreference = "Stop"
           if ($isAncestorExit -eq 0) {
-            Write-Host "当前分支已包含 $UPSTREAM_TAG，无需合并。"
+            Write-Host "当前分支已包含 $upstreamTag，无需合并。"
           } else {
-            Write-Host "正在合并上游 $UPSTREAM_TAG ..."
+            Write-Host "正在合并上游 $upstreamTag ..."
             $ErrorActionPreference = "Continue"
-            & git merge --no-edit $UPSTREAM_TAG
+            & git merge --no-edit $upstreamTag
             $mergeExit = $LASTEXITCODE
             $global:LASTEXITCODE = 0
             $ErrorActionPreference = "Stop"
@@ -118,15 +122,15 @@ jobs:
               git merge --abort
               $fence = '```'
               $body = @(
-                "自动同步上游 **$UPSTREAM_TAG** 时发生代码冲突，已安全中止合并。"
+                "自动同步上游 **$upstreamTag** 时发生代码冲突，已安全中止合并。"
                 ""
                 "冲突文件："
                 $fence
                 $conflicts
                 $fence
               ) -join "`n"
-              & gh issue create --repo "${{ github.repository }}" --title "自动追更 $UPSTREAM_TAG 合并冲突" --body $body
-              throw "合并 $UPSTREAM_TAG 时发生冲突：$conflicts"
+              & gh issue create --repo "${{ github.repository }}" --title "自动追更 $upstreamTag 合并冲突" --body $body
+              throw "合并 $upstreamTag 时发生冲突：$conflicts"
             }
           }
 
@@ -150,8 +154,11 @@ jobs:
           UPSTREAM_TAG: ${{ steps.check.outputs.upstream_tag }}
         run: |
           $ErrorActionPreference = "Stop"
+          $upstreamTag = $env:UPSTREAM_TAG
+          if ([string]::IsNullOrWhiteSpace($upstreamTag)) { throw "UPSTREAM_TAG 为空" }
           New-Item -ItemType Directory -Force -Path "upstream_dl", "upstream_ext" | Out-Null
-          gh release download $UPSTREAM_TAG --repo FNOSP/AniBox --pattern "*x64-setup.exe" --dir upstream_dl
+          gh release download $upstreamTag --repo FNOSP/AniBox --pattern "*x64-setup.exe" --dir upstream_dl
+          if ($LASTEXITCODE -ne 0) { throw "下载上游安装包失败" }
           $installer = Get-ChildItem "upstream_dl" -Filter "*x64-setup.exe" | Select-Object -First 1
           if (-not $installer) { throw "未下载到上游 Windows 安装包" }
 
@@ -230,6 +237,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
+          cache-on-failure: "true"
 
       - name: 编译前端与 Windows NSIS 安装包
         if: steps.check.outputs.should_build == 'true'
@@ -243,14 +251,16 @@ jobs:
           VER: ${{ steps.check.outputs.version }}
         run: |
           $ErrorActionPreference = "Stop"
+          $ver = $env:VER
+          if ([string]::IsNullOrWhiteSpace($ver)) { throw "VER 为空" }
           New-Item -ItemType Directory -Force -Path "out" | Out-Null
           $setup = Get-ChildItem "src-tauri/target/release/bundle/nsis" -Filter "*setup.exe" | Select-Object -First 1
           if (-not $setup) { throw "未找到生成的 NSIS 安装包" }
-          Copy-Item $setup.FullName "out/AniBox_${VER}_amf_x64-setup.exe" -Force
+          Copy-Item $setup.FullName "out/AniBox_${ver}_amf_x64-setup.exe" -Force
 
           $mainExe = "src-tauri/target/release/anibox.exe"
           if (-not (Test-Path $mainExe)) { throw "未找到生成的 anibox.exe" }
-          Copy-Item $mainExe "out/anibox_${VER}_amf.exe" -Force
+          Copy-Item $mainExe "out/anibox_${ver}_amf.exe" -Force
 
           Get-ChildItem "out" | Select-Object Name, Length
 
@@ -263,8 +273,16 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $false
+          $upstreamTag = $env:UPSTREAM_TAG
+          $releaseTag = $env:RELEASE_TAG
+          if ([string]::IsNullOrWhiteSpace($upstreamTag)) { throw "UPSTREAM_TAG 为空" }
+          if ([string]::IsNullOrWhiteSpace($releaseTag)) { throw "RELEASE_TAG 为空" }
+
+          $assets = @(Get-ChildItem "out" -File | ForEach-Object { $_.FullName })
+          if ($assets.Count -eq 0) { throw "out 目录中没有可上传的构建产物" }
+
           $notes = @(
-            "基于上游 **FNOSP/AniBox $UPSTREAM_TAG** 自动同步并云端编译，集成 **AMD 硬件补帧（amf_frc）** 功能："
+            "基于上游 **FNOSP/AniBox $upstreamTag** 自动同步并云端编译，集成 **AMD 硬件补帧（amf_frc）** 功能："
             "- **设置 → AI 增强 → 插帧引擎**：新增「AMD 硬件补帧」选项"
             "- **二级参数与中文说明面板**：支持配置 profile、mv-search、fallback（防帧混合）、future-frame、indicator，以及 4K / 2K / 1080p / 720p 各自的最大补帧帧率上限"
             "- **随包 mpv 脚本**：已同步 fntv_interp.lua 与 fntv_pipeline.lua"
@@ -273,16 +291,16 @@ jobs:
           Set-Content -Path $notesFile -Value $notes -Encoding utf8
 
           $ErrorActionPreference = "Continue"
-          & gh release view $RELEASE_TAG --repo "${{ github.repository }}" *> $null
+          & gh release view $releaseTag --repo "${{ github.repository }}" *> $null
           $relExit = $LASTEXITCODE
           $global:LASTEXITCODE = 0
           $ErrorActionPreference = "Stop"
           if ($relExit -eq 0) {
-            gh release upload $RELEASE_TAG out/* --clobber --repo "${{ github.repository }}"
+            gh release upload $releaseTag @assets --clobber --repo "${{ github.repository }}"
             if ($LASTEXITCODE -ne 0) { throw "gh release upload 失败" }
-            gh release edit $RELEASE_TAG --notes-file $notesFile --repo "${{ github.repository }}"
+            gh release edit $releaseTag --notes-file $notesFile --repo "${{ github.repository }}"
             if ($LASTEXITCODE -ne 0) { throw "gh release edit 失败" }
           } else {
-            gh release create $RELEASE_TAG out/* --title "AniBox $UPSTREAM_TAG (AMD AMF 补帧版)" --notes-file $notesFile --repo "${{ github.repository }}"
+            gh release create $releaseTag @assets --title "AniBox $upstreamTag (AMD AMF 补帧版)" --notes-file $notesFile --repo "${{ github.repository }}"
             if ($LASTEXITCODE -ne 0) { throw "gh release create 失败" }
           }

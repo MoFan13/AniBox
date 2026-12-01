@@ -99,7 +99,15 @@ jobs:
             if ($LASTEXITCODE -ne 0) {
               $conflicts = (git diff --name-only --diff-filter=U) -join "`n"
               git merge --abort
-              $body = "自动同步上游 **$UPSTREAM_TAG** 时发生代码冲突，已安全中止合并。`n`n冲突文件：`n````n$conflicts`n````"
+              $fence = '```'
+              $body = @(
+                "自动同步上游 **$UPSTREAM_TAG** 时发生代码冲突，已安全中止合并。"
+                ""
+                "冲突文件："
+                $fence
+                $conflicts
+                $fence
+              ) -join "`n"
               & gh issue create --repo "${{ github.repository }}" --title "自动追更 $UPSTREAM_TAG 合并冲突" --body $body
               throw "合并 $UPSTREAM_TAG 时发生冲突：$conflicts"
             }
@@ -198,12 +206,12 @@ jobs:
           RELEASE_TAG: ${{ steps.check.outputs.release_tag }}
         run: |
           $ErrorActionPreference = "Stop"
-          $notes = @"
-基于上游 **FNOSP/AniBox $UPSTREAM_TAG** 自动同步并云端编译，集成 **AMD 硬件补帧（amf_frc）** 功能：
-- **设置 → AI 增强 → 插帧引擎**：新增「AMD 硬件补帧」选项
-- **二级参数与中文说明面板**：支持配置 `profile`、`mv-search`、`fallback`（防帧混合）、`future-frame`、`indicator`，以及 4K / 2K / 1080p / 720p 各自的最大补帧帧率上限
-- **随包 mpv 脚本**：已同步 `fntv_interp.lua` 与 `fntv_pipeline.lua`
-"@
+          $notes = @(
+            "基于上游 **FNOSP/AniBox $UPSTREAM_TAG** 自动同步并云端编译，集成 **AMD 硬件补帧（amf_frc）** 功能："
+            "- **设置 → AI 增强 → 插帧引擎**：新增「AMD 硬件补帧」选项"
+            "- **二级参数与中文说明面板**：支持配置 profile、mv-search、fallback（防帧混合）、future-frame、indicator，以及 4K / 2K / 1080p / 720p 各自的最大补帧帧率上限"
+            "- **随包 mpv 脚本**：已同步 fntv_interp.lua 与 fntv_pipeline.lua"
+          ) -join "`n"
           $notesFile = "release-notes.md"
           Set-Content -Path $notesFile -Value $notes -Encoding utf8
 

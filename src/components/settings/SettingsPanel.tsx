@@ -21,6 +21,7 @@ import {
 import { DisclaimerModal } from "../disclaimer/DisclaimerModal";
 // [lc-2009] 滤镜速查弹窗（折叠块版式，数据在 src/lib/shaderGuide.ts，可随新版 UI 同步搬走）
 import { ShaderGuideModal } from "./ShaderGuideModal";
+import { AmfFrcSettingsPanel } from "./AmfFrcSettingsPanel";
 import {
   GAMEPAD_DEFAULTS,
   GAMEPAD_KEY_TABLE,
@@ -4035,6 +4036,7 @@ function AiEnhanceRow() {
         <span className="set-k" style={{ flex: "none" }}>插帧引擎</span>
         {(
           [
+            ["amf_frc", "AMD 硬件补帧"],
             ["builtin", "内置平滑"],
             ["rife", "RIFE AI 2×"],
             ["svp", "SVP 补帧"],
@@ -4053,7 +4055,9 @@ function AiEnhanceRow() {
               className={`sub-cred-btn${on ? " on" : ""}`}
               style={{ opacity: rifeLocked || svpLocked || mvtoolsLocked ? 0.4 : 1 }}
               title={
-                rifeLocked
+                val === "amf_frc"
+                  ? "AMD 硬件补帧（amf_frc）：调用 AMD 显卡 AMF 硬件帧率转换 2× 补帧，无需下载 AI 组件，支持按分辨率设置帧率上限（4K24→48、1080p60→120）"
+                  : rifeLocked
                   ? "RIFE：AI 在帧间补新帧，效果最好——需先下载 AI 增强组件"
                   : val === "rife"
                     ? "RIFE：AI 在帧间补新帧，效果最好（ncnn Vulkan，仅 720P 及以下源实时）。跟不上实时会自动降级 MVTools 60FPS"
@@ -4115,6 +4119,9 @@ function AiEnhanceRow() {
               );
             })}
           </div>
+        ) : null}
+        {(status?.engine ?? "auto") === "amf_frc" ? (
+          <AmfFrcSettingsPanel defaultOn={status?.defaultOn} />
         ) : null}
         <span className="set-desc">
           插帧 = 动起来更顺滑（不提高清晰度）。引擎切换下次播放生效；

@@ -31,6 +31,7 @@ mod webdav;
 mod emby;
 // [lc-1820] AI 增强可选组件（RIFE Vulkan 运行时：软件内下载/状态/删除）
 mod enhance;
+mod amf_frc;
 mod rtx;
 // [lc-2332] 公共评论（作品级）：服务端 inbox.690075.xyz，协议见 docs/community-comments-api.md
 mod community;
@@ -4960,6 +4961,8 @@ pub fn run() {
             enhance::ai_enhance_set_superres,
             enhance::ai_enhance_download,
             enhance::ai_enhance_delete,
+            amf_frc::amf_frc_get_config,
+            amf_frc::amf_frc_set_config,
             rtx::rtx_video_status,
             rtx::rtx_video_set,
             community::community_status,

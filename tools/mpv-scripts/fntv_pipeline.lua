@@ -119,6 +119,10 @@ local function build()
                     if vpy:find(pair[1], 1, true) then interp = pair[2] break end
                 end
                 interp = interp or 'VapourSynth 处理'
+            elseif vf.name == 'amf_frc' then
+                interp = 'AMD 硬件补帧'
+            elseif vf.label == 'fntv-amf-fmt' then
+                -- 内部 D3D11 格式桥接，不单独作为画面滤镜噪音展示
             else
                 filters[#filters + 1] = VF_NAMES[vf.name] or vf.name
             end

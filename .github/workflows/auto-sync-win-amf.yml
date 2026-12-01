@@ -1,0 +1,216 @@
+name: Auto Sync Upstream & Build Windows (AMD AMF FRC)
+
+on:
+  schedule:
+    # 每天北京时间 04:00 自动检查上游 FNOSP/AniBox 是否有新版本发布
+    - cron: "0 20 * * *"
+  workflow_dispatch:
+    inputs:
+      upstream_tag:
+        description: "指定上游版本 tag（留空则自动拉取 FNOSP/AniBox 最新正式版）"
+        required: false
+        default: ""
+      force_rebuild:
+        description: "即使当前版本的 -amf Release 已存在也强制重新编译"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: auto-sync-win-amf-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  sync-and-build:
+    name: Sync & Build Windows x64 (AMD amf_frc)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: 检出当前仓库（含完整提交历史）
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 检查上游最新版本与目标 Release 状态
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.upstream_tag }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not [string]::IsNullOrWhiteSpace($INPUT_TAG)) {
+            $upstreamTag = $INPUT_TAG.Trim()
+          } else {
+            $upstreamTag = (gh release view --repo FNOSP/AniBox --json tagName -q .tagName).Trim()
+          }
+          if ([string]::IsNullOrWhiteSpace($upstreamTag)) {
+            throw "无法获取 FNOSP/AniBox 最新 Release tag"
+          }
+          $releaseTag = "$upstreamTag-amf"
+          $ver = $upstreamTag -replace '^v', ''
+          Write-Host "上游目标版本: $upstreamTag -> 本仓库发布 tag: $releaseTag"
+
+          $exists = $false
+          & gh release view $releaseTag --repo "${{ github.repository }}" *> $null
+          if ($LASTEXITCODE -eq 0) { $exists = $true }
+
+          $shouldBuild = ($FORCE_REBUILD -eq "true") -or (-not $exists)
+          $shouldBuildStr = if ($shouldBuild) { "true" } else { "false" }
+          "upstream_tag=$upstreamTag"   | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "release_tag=$releaseTag"     | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$ver"                | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "should_build=$shouldBuildStr" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          if (-not $shouldBuild) {
+            Write-Host "Release $releaseTag 已存在且未开启 force_rebuild，跳过本次构建。"
+          }
+
+      - name: 合并上游版本代码到 main
+        if: steps.check.outputs.should_build == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPSTREAM_TAG: ${{ steps.check.outputs.upstream_tag }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          $remotes = git remote
+          if ($remotes -notcontains "upstream") {
+            git remote add upstream https://github.com/FNOSP/AniBox.git
+          }
+          git fetch upstream --tags --force
+
+          $headBefore = (git rev-parse HEAD).Trim()
+          & git merge-base --is-ancestor $UPSTREAM_TAG HEAD
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "当前分支已包含 $UPSTREAM_TAG，无需合并。"
+          } else {
+            Write-Host "正在合并上游 $UPSTREAM_TAG ..."
+            & git merge --no-edit $UPSTREAM_TAG
+            if ($LASTEXITCODE -ne 0) {
+              $conflicts = (git diff --name-only --diff-filter=U) -join "`n"
+              git merge --abort
+              $body = "自动同步上游 **$UPSTREAM_TAG** 时发生代码冲突，已安全中止合并。`n`n冲突文件：`n````n$conflicts`n````"
+              & gh issue create --repo "${{ github.repository }}" --title "自动追更 $UPSTREAM_TAG 合并冲突" --body $body
+              throw "合并 $UPSTREAM_TAG 时发生冲突：$conflicts"
+            }
+          }
+
+          $headAfter = (git rev-parse HEAD).Trim()
+          if ($headAfter -ne $headBefore) {
+            & git push origin main
+            if ($LASTEXITCODE -ne 0) {
+              Write-Warning "自动推送 main 失败（若上游修改了 .github/workflows，GITHUB_TOKEN 默认不允许改写工作流），继续执行编译与 Release 发布。"
+            }
+          }
+
+      - name: 从上游官方安装包提取 third_party 与 potctl.exe
+        if: steps.check.outputs.should_build == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPSTREAM_TAG: ${{ steps.check.outputs.upstream_tag }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path "upstream_dl", "upstream_ext" | Out-Null
+          gh release download $UPSTREAM_TAG --repo FNOSP/AniBox --pattern "*x64-setup.exe" --dir upstream_dl
+          $installer = Get-ChildItem "upstream_dl" -Filter "*x64-setup.exe" | Select-Object -First 1
+          if (-not $installer) { throw "未下载到上游 Windows 安装包" }
+
+          & 7z x -y $installer.FullName "-oupstream_ext" | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "7z 解压上游安装包失败" }
+
+          $fntvMpv = Get-ChildItem "upstream_ext" -Directory -Filter "fntv-mpv" -Recurse | Select-Object -First 1
+          if (-not $fntvMpv) { throw "解压目录中未找到 third_party/fntv-mpv" }
+          $srcThirdParty = $fntvMpv.Parent.FullName
+          if (Test-Path "third_party") { Remove-Item "third_party" -Recurse -Force }
+          Copy-Item $srcThirdParty "third_party" -Recurse -Force
+
+          $potctl = Get-ChildItem "upstream_ext" -File -Filter "potctl.exe" -Recurse | Select-Object -First 1
+          if ($potctl) {
+            New-Item -ItemType Directory -Force -Path "src-tauri/resources" | Out-Null
+            Copy-Item $potctl.FullName "src-tauri/resources/potctl.exe" -Force
+          }
+
+          Remove-Item "upstream_dl", "upstream_ext" -Recurse -Force
+
+      - name: 安装 Node.js 22
+        if: steps.check.outputs.should_build == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: 安装前端依赖
+        if: steps.check.outputs.should_build == 'true'
+        run: |
+          if (Test-Path "package-lock.json") {
+            npm ci
+          } else {
+            npm install
+          }
+
+      - name: 安装 Rust 工具链
+        if: steps.check.outputs.should_build == 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 缓存 Rust 编译产物
+        if: steps.check.outputs.should_build == 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: 编译前端与 Windows NSIS 安装包
+        if: steps.check.outputs.should_build == 'true'
+        run: |
+          $ErrorActionPreference = "Stop"
+          npx tauri build --bundles nsis
+
+      - name: 整理输出安装包与主程序
+        if: steps.check.outputs.should_build == 'true'
+        env:
+          VER: ${{ steps.check.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path "out" | Out-Null
+          $setup = Get-ChildItem "src-tauri/target/release/bundle/nsis" -Filter "*setup.exe" | Select-Object -First 1
+          if (-not $setup) { throw "未找到生成的 NSIS 安装包" }
+          Copy-Item $setup.FullName "out/AniBox_${VER}_amf_x64-setup.exe" -Force
+
+          $mainExe = "src-tauri/target/release/anibox.exe"
+          if (-not (Test-Path $mainExe)) { throw "未找到生成的 anibox.exe" }
+          Copy-Item $mainExe "out/anibox_${VER}_amf.exe" -Force
+
+          Get-ChildItem "out" | Select-Object Name, Length
+
+      - name: 发布或更新 GitHub Release
+        if: steps.check.outputs.should_build == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPSTREAM_TAG: ${{ steps.check.outputs.upstream_tag }}
+          RELEASE_TAG: ${{ steps.check.outputs.release_tag }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $notes = @"
+基于上游 **FNOSP/AniBox $UPSTREAM_TAG** 自动同步并云端编译，集成 **AMD 硬件补帧（amf_frc）** 功能：
+- **设置 → AI 增强 → 插帧引擎**：新增「AMD 硬件补帧」选项
+- **二级参数与中文说明面板**：支持配置 `profile`、`mv-search`、`fallback`（防帧混合）、`future-frame`、`indicator`，以及 4K / 2K / 1080p / 720p 各自的最大补帧帧率上限
+- **随包 mpv 脚本**：已同步 `fntv_interp.lua` 与 `fntv_pipeline.lua`
+"@
+          $notesFile = "release-notes.md"
+          Set-Content -Path $notesFile -Value $notes -Encoding utf8
+
+          & gh release view $RELEASE_TAG --repo "${{ github.repository }}" *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $RELEASE_TAG out/* --clobber --repo "${{ github.repository }}"
+            gh release edit $RELEASE_TAG --notes-file $notesFile --repo "${{ github.repository }}"
+          } else {
+            gh release create $RELEASE_TAG out/* --title "AniBox $UPSTREAM_TAG (AMD AMF 补帧版)" --notes-file $notesFile --repo "${{ github.repository }}"
+          }

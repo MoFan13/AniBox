@@ -148,6 +148,10 @@ fn interp_conf_path(app: &AppHandle) -> Option<PathBuf> {
 /// 读当前引擎档与默认开关（文件缺失 → 默认 auto/false）。
 /// [lc-2012] 同时读 tscale（内置平滑三档：oversample/sphinx/bicubic，缺失=sphinx）。
 fn read_interp_opts(app: &AppHandle) -> (String, bool) {
+    let amf = crate::amf_frc::read_config(app);
+    if amf.use_amf_frc {
+        return ("amf_frc".into(), amf.default_on);
+    }
     let mut engine = "auto".into();
     let mut default_on = false;
     if let Some(p) = interp_conf_path(app) {
@@ -191,7 +195,7 @@ pub(crate) fn interp_default_on(app: &AppHandle) -> bool {
 /// [lc-1833] 写完 conf 后把改动同步到**正在运行**的播放器会话（与右键菜单同一
 /// script-message 端点；lua 收到后即改即生效，并回写同一份 conf——两边默认值一致）。
 /// 会话不在/已死则静默跳过（conf 已落盘，下次起播生效）。
-async fn push_to_live_mpv(state: &tauri::State<'_, AppState>, args: &[&str]) {
+pub(crate) async fn push_to_live_mpv(state: &tauri::State<'_, AppState>, args: &[&str]) {
     let Some(sess) = state.mpv.lock().await.clone() else { return };
     if sess.is_dead().await {
         return;
@@ -215,8 +219,8 @@ pub async fn ai_enhance_set_engine(
     default_on: Option<bool>,
 ) -> Result<Value, String> {
     let e = engine.trim().to_lowercase();
-    if !matches!(e.as_str(), "auto" | "builtin" | "rife" | "mvtools" | "svp") {
-        return Err(format!("未知引擎档 {e}（只允许 auto/builtin/rife/mvtools/svp）"));
+    if !matches!(e.as_str(), "auto" | "amf_frc" | "builtin" | "rife" | "mvtools" | "svp") {
+        return Err(format!("未知引擎档 {e}（只允许 auto/amf_frc/builtin/rife/mvtools/svp）"));
     }
     // [lc-2004] nvidia / rife_dml 档已删除：前者实测与内核 Vulkan 呈现上下文冲突
     // （紫屏/黑屏，永不支持）；后者 ONNX 会话初始化异常（实测死链，ncnn 覆盖同功能）。
@@ -229,18 +233,14 @@ pub async fn ai_enhance_set_engine(
     if e == "svp" && !svp_ready(&app) {
         return Err("SVP 补帧资源未就绪（更新 AI 增强组件到 1.3.1+，自适应取档）".into());
     }
-    let Some(dir) = crate::config::mpv_portable_config_dir(&app) else {
-        return Err("找不到 mpv 配置目录".into());
-    };
-    let so = dir.join("script-opts");
-    std::fs::create_dir_all(&so).map_err(|err| format!("创建 script-opts 失败: {err}"))?;
     let (_, cur_default) = read_interp_opts(&app);
     let new_engine = if e == "auto" { "auto" } else { e.as_str() };
     let new_default = default_on.unwrap_or(cur_default);
+    crate::amf_frc::sync_engine_choice(&app, new_engine, new_default)?;
     let tscale = read_tscale(&app);
     let body = format!(
         "# AniBox 插帧配置（设置面板「AI 增强」写入，请勿手动编辑）
-# 引擎档：auto(=builtin) / builtin / rife(=AI 2× ncnn，仅 720P 及以下源实时) / mvtools
+# 引擎档：auto(=builtin) / amf_frc / builtin / rife(=AI 2× ncnn，仅 720P 及以下源实时) / mvtools
 # rife = RIFE v4.6 AI 2×（VapourSynth ncnn Vulkan），需 AI 增强组件就绪；跟不上实时自动降级 MVTools。
 # mvtools = MVTools 真实运动补偿补帧（廉价全显卡）。
 # 内置平滑 tscale 档：oversample(电影) / sphinx(动漫) / bicubic(丝滑)——仅 builtin 引擎生效。
@@ -252,10 +252,22 @@ default_on={}
 ",
         if new_default { "yes" } else { "no" }
     );
-    std::fs::write(so.join("fntv_interp.conf"), body)
-        .map_err(|err| format!("写入配置失败（安装目录可能只读）: {err}"))?;
+    if let Some(dir) = crate::config::mpv_portable_config_dir(&app) {
+        let so = dir.join("script-opts");
+        let write_res = std::fs::create_dir_all(&so)
+            .and_then(|_| std::fs::write(so.join("fntv_interp.conf"), body));
+        if let Err(err) = write_res {
+            if new_engine != "amf_frc" {
+                return Err(format!("写入配置失败（安装目录可能只读）: {err}"));
+            }
+        }
+    } else if new_engine != "amf_frc" {
+        return Err("找不到 mpv 配置目录".into());
+    }
     if new_default && new_engine != "auto" {
         push_to_live_mpv(&state, &["fntv-interp-engine", new_engine]).await;
+    } else if new_engine == "amf_frc" {
+        push_to_live_mpv(&state, &["fntv-amf-reload"]).await;
     }
     Ok(json!({ "engine": new_engine, "defaultOn": new_default }))
 }

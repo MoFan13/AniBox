@@ -47,10 +47,12 @@ jobs:
           FORCE_REBUILD: ${{ inputs.force_rebuild }}
         run: |
           $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $false
           if (-not [string]::IsNullOrWhiteSpace($INPUT_TAG)) {
             $upstreamTag = $INPUT_TAG.Trim()
           } else {
             $upstreamTag = (gh release view --repo FNOSP/AniBox --json tagName -q .tagName).Trim()
+            if ($LASTEXITCODE -ne 0) { throw "调用 gh 查询 FNOSP/AniBox 最新 Release 失败" }
           }
           if ([string]::IsNullOrWhiteSpace($upstreamTag)) {
             throw "无法获取 FNOSP/AniBox 最新 Release tag"
@@ -60,8 +62,11 @@ jobs:
           Write-Host "上游目标版本: $upstreamTag -> 本仓库发布 tag: $releaseTag"
 
           $exists = $false
+          $ErrorActionPreference = "Continue"
           & gh release view $releaseTag --repo "${{ github.repository }}" *> $null
-          if ($LASTEXITCODE -eq 0) { $exists = $true }
+          $viewExit = $LASTEXITCODE
+          $ErrorActionPreference = "Stop"
+          if ($viewExit -eq 0) { $exists = $true }
 
           $shouldBuild = ($FORCE_REBUILD -eq "true") -or (-not $exists)
           $shouldBuildStr = if ($shouldBuild) { "true" } else { "false" }
@@ -80,6 +85,7 @@ jobs:
           UPSTREAM_TAG: ${{ steps.check.outputs.upstream_tag }}
         run: |
           $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $false
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
@@ -88,15 +94,22 @@ jobs:
             git remote add upstream https://github.com/FNOSP/AniBox.git
           }
           git fetch upstream --tags --force
+          if ($LASTEXITCODE -ne 0) { throw "git fetch upstream 失败" }
 
           $headBefore = (git rev-parse HEAD).Trim()
+          $ErrorActionPreference = "Continue"
           & git merge-base --is-ancestor $UPSTREAM_TAG HEAD
-          if ($LASTEXITCODE -eq 0) {
+          $isAncestorExit = $LASTEXITCODE
+          $ErrorActionPreference = "Stop"
+          if ($isAncestorExit -eq 0) {
             Write-Host "当前分支已包含 $UPSTREAM_TAG，无需合并。"
           } else {
             Write-Host "正在合并上游 $UPSTREAM_TAG ..."
+            $ErrorActionPreference = "Continue"
             & git merge --no-edit $UPSTREAM_TAG
-            if ($LASTEXITCODE -ne 0) {
+            $mergeExit = $LASTEXITCODE
+            $ErrorActionPreference = "Stop"
+            if ($mergeExit -ne 0) {
               $conflicts = (git diff --name-only --diff-filter=U) -join "`n"
               git merge --abort
               $fence = '```'
@@ -115,8 +128,11 @@ jobs:
 
           $headAfter = (git rev-parse HEAD).Trim()
           if ($headAfter -ne $headBefore) {
+            $ErrorActionPreference = "Continue"
             & git push origin main
-            if ($LASTEXITCODE -ne 0) {
+            $pushExit = $LASTEXITCODE
+            $ErrorActionPreference = "Stop"
+            if ($pushExit -ne 0) {
               Write-Warning "自动推送 main 失败（若上游修改了 .github/workflows，GITHUB_TOKEN 默认不允许改写工作流），继续执行编译与 Release 发布。"
             }
           }
@@ -206,6 +222,7 @@ jobs:
           RELEASE_TAG: ${{ steps.check.outputs.release_tag }}
         run: |
           $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $false
           $notes = @(
             "基于上游 **FNOSP/AniBox $UPSTREAM_TAG** 自动同步并云端编译，集成 **AMD 硬件补帧（amf_frc）** 功能："
             "- **设置 → AI 增强 → 插帧引擎**：新增「AMD 硬件补帧」选项"
@@ -215,10 +232,16 @@ jobs:
           $notesFile = "release-notes.md"
           Set-Content -Path $notesFile -Value $notes -Encoding utf8
 
+          $ErrorActionPreference = "Continue"
           & gh release view $RELEASE_TAG --repo "${{ github.repository }}" *> $null
-          if ($LASTEXITCODE -eq 0) {
+          $relExit = $LASTEXITCODE
+          $ErrorActionPreference = "Stop"
+          if ($relExit -eq 0) {
             gh release upload $RELEASE_TAG out/* --clobber --repo "${{ github.repository }}"
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload 失败" }
             gh release edit $RELEASE_TAG --notes-file $notesFile --repo "${{ github.repository }}"
+            if ($LASTEXITCODE -ne 0) { throw "gh release edit 失败" }
           } else {
             gh release create $RELEASE_TAG out/* --title "AniBox $UPSTREAM_TAG (AMD AMF 补帧版)" --notes-file $notesFile --repo "${{ github.repository }}"
+            if ($LASTEXITCODE -ne 0) { throw "gh release create 失败" }
           }

@@ -170,6 +170,40 @@ jobs:
             Copy-Item $potctl.FullName "src-tauri/resources/potctl.exe" -Force
           }
 
+          $vendorDir = "src-tauri/installer/vendor"
+          New-Item -ItemType Directory -Force -Path $vendorDir | Out-Null
+          $wv2Dlls = @("WebView2Loader.dll", "Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.Wpf.dll")
+          foreach ($dll in $wv2Dlls) {
+            $found = Get-ChildItem "upstream_ext" -File -Filter $dll -Recurse | Select-Object -First 1
+            if ($found) {
+              Copy-Item $found.FullName (Join-Path $vendorDir $dll) -Force
+            }
+          }
+
+          $missing = $wv2Dlls | Where-Object { -not (Test-Path (Join-Path $vendorDir $_)) }
+          if ($missing.Count -gt 0) {
+            Write-Host "上游解压未找到全部 WebView2 DLL ($($missing -join ', '))，从 NuGet 补充..."
+            New-Item -ItemType Directory -Force -Path "wv2_pkg" | Out-Null
+            Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.2903.40" -OutFile "wv2_pkg/wv2.zip" -UseBasicParsing
+            Expand-Archive -Path "wv2_pkg/wv2.zip" -DestinationPath "wv2_pkg/ext" -Force
+            if (-not (Test-Path (Join-Path $vendorDir "Microsoft.Web.WebView2.Core.dll"))) {
+              Copy-Item "wv2_pkg/ext/lib/net462/Microsoft.Web.WebView2.Core.dll" (Join-Path $vendorDir "Microsoft.Web.WebView2.Core.dll") -Force
+            }
+            if (-not (Test-Path (Join-Path $vendorDir "Microsoft.Web.WebView2.Wpf.dll"))) {
+              Copy-Item "wv2_pkg/ext/lib/net462/Microsoft.Web.WebView2.Wpf.dll" (Join-Path $vendorDir "Microsoft.Web.WebView2.Wpf.dll") -Force
+            }
+            if (-not (Test-Path (Join-Path $vendorDir "WebView2Loader.dll"))) {
+              Copy-Item "wv2_pkg/ext/runtimes/win-x64/native/WebView2Loader.dll" (Join-Path $vendorDir "WebView2Loader.dll") -Force
+            }
+            Remove-Item "wv2_pkg" -Recurse -Force
+          }
+
+          foreach ($dll in $wv2Dlls) {
+            $p = Join-Path $vendorDir $dll
+            if (-not (Test-Path $p)) { throw "缺少必须的 installer/vendor DLL: $p" }
+          }
+          Write-Host "已就绪 installer/vendor DLLs: $($wv2Dlls -join ', ')"
+
           Remove-Item "upstream_dl", "upstream_ext" -Recurse -Force
 
       - name: 安装 Node.js 22

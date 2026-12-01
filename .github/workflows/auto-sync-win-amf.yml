@@ -65,6 +65,7 @@ jobs:
           $ErrorActionPreference = "Continue"
           & gh release view $releaseTag --repo "${{ github.repository }}" *> $null
           $viewExit = $LASTEXITCODE
+          $global:LASTEXITCODE = 0
           $ErrorActionPreference = "Stop"
           if ($viewExit -eq 0) { $exists = $true }
 
@@ -77,6 +78,7 @@ jobs:
           if (-not $shouldBuild) {
             Write-Host "Release $releaseTag 已存在且未开启 force_rebuild，跳过本次构建。"
           }
+          exit 0
 
       - name: 合并上游版本代码到 main
         if: steps.check.outputs.should_build == 'true'
@@ -100,6 +102,7 @@ jobs:
           $ErrorActionPreference = "Continue"
           & git merge-base --is-ancestor $UPSTREAM_TAG HEAD
           $isAncestorExit = $LASTEXITCODE
+          $global:LASTEXITCODE = 0
           $ErrorActionPreference = "Stop"
           if ($isAncestorExit -eq 0) {
             Write-Host "当前分支已包含 $UPSTREAM_TAG，无需合并。"
@@ -108,6 +111,7 @@ jobs:
             $ErrorActionPreference = "Continue"
             & git merge --no-edit $UPSTREAM_TAG
             $mergeExit = $LASTEXITCODE
+            $global:LASTEXITCODE = 0
             $ErrorActionPreference = "Stop"
             if ($mergeExit -ne 0) {
               $conflicts = (git diff --name-only --diff-filter=U) -join "`n"
@@ -131,11 +135,13 @@ jobs:
             $ErrorActionPreference = "Continue"
             & git push origin main
             $pushExit = $LASTEXITCODE
+            $global:LASTEXITCODE = 0
             $ErrorActionPreference = "Stop"
             if ($pushExit -ne 0) {
               Write-Warning "自动推送 main 失败（若上游修改了 .github/workflows，GITHUB_TOKEN 默认不允许改写工作流），继续执行编译与 Release 发布。"
             }
           }
+          exit 0
 
       - name: 从上游官方安装包提取 third_party 与 potctl.exe
         if: steps.check.outputs.should_build == 'true'
@@ -235,6 +241,7 @@ jobs:
           $ErrorActionPreference = "Continue"
           & gh release view $RELEASE_TAG --repo "${{ github.repository }}" *> $null
           $relExit = $LASTEXITCODE
+          $global:LASTEXITCODE = 0
           $ErrorActionPreference = "Stop"
           if ($relExit -eq 0) {
             gh release upload $RELEASE_TAG out/* --clobber --repo "${{ github.repository }}"
